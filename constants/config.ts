@@ -1,7 +1,7 @@
 // constants/config.ts
 
 export const BACKEND_URL =
-  process.env.EXPO_PUBLIC_BACKEND_URL || "http://192.168.137.185:3000";
+  process.env.EXPO_PUBLIC_BACKEND_URL || "http://192.168.100.211:3000";
 
 export const STORAGE_KEYS = {
   CURRENT_USER_ID: "safepulse_current_user_id",

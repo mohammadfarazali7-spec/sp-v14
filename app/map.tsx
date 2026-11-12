@@ -1,11 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
 import { useRouter } from "expo-router";
-import { collection, onSnapshot, orderBy, query, where, Timestamp } from "firebase/firestore";
+import { collection, onSnapshot, query } from "firebase/firestore";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Animated,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,51 +12,31 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import MapView, { Circle, Marker, PROVIDER_GOOGLE } from "react-native-maps";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { WebView } from "react-native-webview";
 import { db } from "../firebaseConfig";
 
-// --- COLORS AS PER YOUR REQUEST ---
+// --- CATEGORY COLOR CONFIGURATIONS ---
 const CATEGORIES: any = {
   All: { color: "#2563EB", bg: "rgba(37, 99, 235, 0.2)" },
-  Theft: { color: "#FB8C00", bg: "rgba(251, 140, 0, 0.3)" },    // Orange
+  Theft: { color: "#FB8C00", bg: "rgba(251, 140, 0, 0.3)" }, // Orange
   Accident: { color: "#EF4444", bg: "rgba(239, 68, 68, 0.4)" }, // Red
-  Fire: { color: "#7C3AED", bg: "rgba(124, 58, 237, 0.3)" },    // Purple
+  Fire: { color: "#7C3AED", bg: "rgba(124, 58, 237, 0.3)" }, // Purple
 };
 
-const DEFAULT_DELTA = {
-  latitudeDelta: 0.015,
-  longitudeDelta: 0.015,
-};
-
-export default function IncidentMap() {
-  const mapRef = useRef<MapView>(null);
-  const pulseAnim = useRef(new Animated.Value(1)).current;
+function IncidentMap() {
+  const webViewRef = useRef<WebView>(null);
   const router = useRouter();
 
-  const [location, setLocation] = useState<any>(null);
+  const [location, setLocation] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
   const [incidents, setIncidents] = useState<any[]>([]);
   const [activeFilter, setActiveFilter] = useState<string>("All");
   const [loading, setLoading] = useState<boolean>(true);
-  const [isMapReady, setIsMapReady] = useState(false);
 
-  useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.5,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-      ]),
-    ).start();
-  }, []);
-
+  // 1. LOCATION LISTENER & WATCH WITH DYNAMIC MAP AUTO-PAN
   useEffect(() => {
     let locationSubscription: Location.LocationSubscription;
 
@@ -73,28 +52,37 @@ export default function IncidentMap() {
           accuracy: Location.Accuracy.Balanced,
         });
 
-        const initialRegion = {
+        const userCoords = {
           latitude: initialPos.coords.latitude,
           longitude: initialPos.coords.longitude,
-          ...DEFAULT_DELTA,
         };
 
-        setLocation(initialRegion);
+        setLocation(userCoords);
         setLoading(false);
 
         locationSubscription = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.High,
-            timeInterval: 5000,
-            distanceInterval: 10,
+            timeInterval: 4000,
+            distanceInterval: 5,
           },
           (currentPos) => {
-            const userRegion = {
+            const updatedCoords = {
               latitude: currentPos.coords.latitude,
               longitude: currentPos.coords.longitude,
-              ...DEFAULT_DELTA,
             };
-            setLocation(userRegion);
+            setLocation(updatedCoords);
+
+            // Dynamically pan OpenStreetMap as the user moves
+            if (webViewRef.current) {
+              const script = `
+                if (typeof updateUserLocation === 'function') {
+                  updateUserLocation(${updatedCoords.latitude}, ${updatedCoords.longitude});
+                }
+                true;
+              `;
+              webViewRef.current.injectJavaScript(script);
+            }
           },
         );
       } catch (err) {
@@ -102,12 +90,13 @@ export default function IncidentMap() {
       }
     })();
 
+    // 2. FIRESTORE INCIDENTS REALTIME SNAPSHOT (Last 24 Hours Only)
     const parseIncidentTimestamp = (ts: any): number => {
       if (!ts) return 0;
-      if (typeof ts.toMillis === 'function') return ts.toMillis();
-      if (typeof ts.toDate === 'function') return ts.toDate().getTime();
-      if (typeof ts === 'number') return ts;
-      if (typeof ts === 'string') {
+      if (typeof ts.toMillis === "function") return ts.toMillis();
+      if (typeof ts.toDate === "function") return ts.toDate().getTime();
+      if (typeof ts === "number") return ts;
+      if (typeof ts === "string") {
         const parsed = new Date(ts).getTime();
         return isNaN(parsed) ? 0 : parsed;
       }
@@ -117,50 +106,54 @@ export default function IncidentMap() {
 
     const q = query(collection(db, "incidents"));
 
-    const unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
-      const twentyFourHoursAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+    const unsubscribeSnapshot = onSnapshot(
+      q,
+      (snapshot) => {
+        const twentyFourHoursAgoMs = Date.now() - 24 * 60 * 60 * 1000;
 
-      const data = snapshot.docs
-        .map((doc) => {
-          const docData = doc.data();
-          const lat = Number(
-            docData.latitude ??
-            docData.location?.lat ??
-            docData.location?.latitude ??
-            0
-          );
-          const lng = Number(
-            docData.longitude ??
-            docData.location?.long ??
-            docData.location?.lng ??
-            docData.location?.longitude ??
-            0
-          );
-          const timestampMs = parseIncidentTimestamp(docData.timestamp || docData.createdAt);
+        const data = snapshot.docs
+          .map((doc) => {
+            const docData = doc.data();
+            const lat = Number(
+              docData.latitude ??
+                docData.location?.lat ??
+                docData.location?.latitude ??
+                0,
+            );
+            const lng = Number(
+              docData.longitude ??
+                docData.location?.long ??
+                docData.location?.lng ??
+                docData.location?.longitude ??
+                0,
+            );
+            const timestampMs = parseIncidentTimestamp(
+              docData.timestamp || docData.createdAt,
+            );
 
-          return {
-            id: doc.id,
-            ...docData,
-            latitude: lat,
-            longitude: lng,
-            timestampMs,
-          };
-        })
-        .filter((item) => {
-          // Strictly display incidents from the last 24 hours only
-          return (
-            item.latitude !== 0 &&
-            item.longitude !== 0 &&
-            item.timestampMs >= twentyFourHoursAgoMs
-          );
-        });
+            return {
+              id: doc.id,
+              ...docData,
+              latitude: lat,
+              longitude: lng,
+              timestampMs,
+            };
+          })
+          .filter((item) => {
+            return (
+              item.latitude !== 0 &&
+              item.longitude !== 0 &&
+              item.timestampMs >= twentyFourHoursAgoMs
+            );
+          });
 
-      // Sort newest first
-      data.sort((a, b) => b.timestampMs - a.timestampMs);
-      setIncidents(data);
-    }, (err) => {
-      console.log("Map incidents snapshot error:", err);
-    });
+        data.sort((a, b) => b.timestampMs - a.timestampMs);
+        setIncidents(data);
+      },
+      (err) => {
+        console.log("Map incidents snapshot error:", err);
+      },
+    );
 
     return () => {
       if (unsubscribeSnapshot) unsubscribeSnapshot();
@@ -175,9 +168,130 @@ export default function IncidentMap() {
   );
 
   const goToMyLocation = () => {
-    if (location && mapRef.current) {
-      mapRef.current.animateToRegion(location, 1000);
+    if (location && webViewRef.current) {
+      const script = `if (window.map) { window.map.setView([${location.latitude}, ${location.longitude}], 15); } true;`;
+      webViewRef.current.injectJavaScript(script);
     }
+  };
+
+  // 3. GENERATE OPENSTREETMAP LEAFLET HTML TEMPLATE WITH HAZARD MARKERS & LIVE USER PIN
+  const generateLeafletHtml = () => {
+    const centerLat = location ? location.latitude : 24.8607;
+    const centerLng = location ? location.longitude : 67.0011;
+
+    const markersJson = JSON.stringify(
+      filteredData.map((inc) => {
+        const type = (inc.type || "").toLowerCase();
+        let color = CATEGORIES.All.color;
+        let bg = CATEGORIES.All.bg;
+        let radius = 200;
+
+        if (type.includes("theft")) {
+          color = CATEGORIES.Theft.color;
+          bg = CATEGORIES.Theft.bg;
+          radius = 350;
+        } else if (type.includes("accident")) {
+          color = CATEGORIES.Accident.color;
+          bg = CATEGORIES.Accident.bg;
+          radius = 200;
+        } else if (type.includes("fire")) {
+          color = CATEGORIES.Fire.color;
+          bg = CATEGORIES.Fire.bg;
+          radius = 250;
+        }
+
+        return {
+          id: inc.id,
+          lat: inc.latitude,
+          lng: inc.longitude,
+          title: inc.type || "Hazard Alert",
+          description: inc.description || "Incident reported in last 24h",
+          color,
+          bg,
+          radius,
+        };
+      }),
+    );
+
+    return `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+          <style>
+            html, body, #map { height: 100%; margin: 0; padding: 0; background-color: #f8fafc; }
+            .pulsing-marker {
+              width: 18px;
+              height: 18px;
+              border-radius: 50%;
+              border: 2px solid #ffffff;
+              box-shadow: 0 0 10px rgba(0,0,0,0.3);
+              animation: pulse 1.5s infinite;
+            }
+            @keyframes pulse {
+              0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+              70% { transform: scale(1.3); box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+              100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+            }
+          </style>
+        </head>
+        <body>
+          <div id="map"></div>
+          <script>
+            var map = L.map('map', { zoomControl: false }).setView([${centerLat}, ${centerLng}], 15);
+            window.map = map;
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+              attribution: '&copy; OpenStreetMap'
+            }).addTo(map);
+
+            var userMarker = null;
+            var userCircle = null;
+
+            // Live function to auto-update and auto-pan user pin on move
+            window.updateUserLocation = function(lat, lng) {
+              if (userMarker) {
+                userMarker.setLatLng([lat, lng]);
+                userCircle.setLatLng([lat, lng]);
+              } else {
+                userCircle = L.circle([lat, lng], { radius: 100, color: '#2563EB', fillColor: 'rgba(37, 99, 235, 0.2)', fillOpacity: 0.5 }).addTo(map);
+                userMarker = L.marker([lat, lng]).addTo(map).bindPopup("<b>My Current Location</b>");
+              }
+              map.panTo([lat, lng]);
+            };
+
+            ${
+              location
+                ? `updateUserLocation(${location.latitude}, ${location.longitude});`
+                : ""
+            }
+
+            // Hazard Markers Stream
+            var incidentsList = ${markersJson};
+            incidentsList.forEach(function(item) {
+              L.circle([item.lat, item.lng], {
+                color: item.color,
+                fillColor: item.bg,
+                fillOpacity: 0.5,
+                radius: item.radius
+              }).addTo(map);
+
+              var customIcon = L.divIcon({
+                className: 'custom-pin',
+                html: '<div class="pulsing-marker" style="background-color: ' + item.color + ';"></div>',
+                iconSize: [18, 18],
+                iconAnchor: [9, 9]
+              });
+
+              L.marker([item.lat, item.lng], { icon: customIcon }).addTo(map)
+                .bindPopup("<b>" + item.title + "</b><br/>" + item.description);
+            });
+          </script>
+        </body>
+      </html>
+    `;
   };
 
   if (loading) {
@@ -194,6 +308,7 @@ export default function IncidentMap() {
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.container} edges={["top"]}>
+        {/* Header Bar */}
         <View style={styles.header}>
           <TouchableOpacity
             style={styles.backButton}
@@ -203,10 +318,13 @@ export default function IncidentMap() {
           </TouchableOpacity>
           <View>
             <Text style={styles.headerTitle}>Hazard Mapping</Text>
-            <Text style={styles.headerSub}>Emergency response active (Last 24h)</Text>
+            <Text style={styles.headerSub}>
+              Emergency response active (Last 24h)
+            </Text>
           </View>
         </View>
 
+        {/* Category Filters Bar */}
         <View style={{ height: 60 }}>
           <ScrollView
             horizontal
@@ -237,62 +355,14 @@ export default function IncidentMap() {
           </ScrollView>
         </View>
 
+        {/* OpenStreetMap WebView Container */}
         <View style={styles.mapContainer}>
-          <MapView
-            ref={mapRef}
+          <WebView
+            ref={webViewRef}
+            originWhitelist={["*"]}
+            source={{ html: generateLeafletHtml() }}
             style={styles.map}
-            provider={PROVIDER_GOOGLE}
-            showsUserLocation={true}
-            initialRegion={location}
-            onMapReady={() => setIsMapReady(true)}
-          >
-            {filteredData.map((incident) => {
-              if (!incident.latitude || !incident.longitude) return null;
-
-              const type = incident.type?.toLowerCase();
-              let config = CATEGORIES.All;
-              
-              if (type.includes("theft")) config = CATEGORIES.Theft;
-              else if (type.includes("accident")) config = CATEGORIES.Accident;
-              else if (type.includes("fire")) config = CATEGORIES.Fire;
-
-              const isCritical = type.includes("theft") || type.includes("fire");
-
-              return (
-                <React.Fragment key={incident.id}>
-                  <Circle
-                    center={{
-                      latitude: incident.latitude,
-                      longitude: incident.longitude,
-                    }}
-                    radius={type.includes("theft") ? 350 : 200}
-                    fillColor={config.bg}
-                    strokeColor={config.color}
-                    strokeWidth={type.includes("theft") ? 2 : 1}
-                  />
-                  <Marker
-                    coordinate={{
-                      latitude: incident.latitude,
-                      longitude: incident.longitude,
-                    }}
-                  >
-                    <Animated.View
-                      style={[
-                        styles.markerDot,
-                        { backgroundColor: config.color },
-                        isCritical && {
-                          transform: [{ scale: pulseAnim }],
-                          borderColor: "#fff",
-                        },
-                      ]}
-                    >
-                      {isCritical && <View style={styles.innerCriticalDot} />}
-                    </Animated.View>
-                  </Marker>
-                </React.Fragment>
-              );
-            })}
-          </MapView>
+          />
 
           <TouchableOpacity
             style={styles.myLocationFab}
@@ -302,6 +372,7 @@ export default function IncidentMap() {
           </TouchableOpacity>
         </View>
 
+        {/* Bottom Navigation */}
         <View style={styles.bottomNav}>
           <TouchableOpacity
             style={styles.navItem}
@@ -377,22 +448,6 @@ const styles = StyleSheet.create({
   filterText: { fontWeight: "700", color: "#4B5563", fontSize: 13 },
   mapContainer: { flex: 1 },
   map: { width: "100%", height: "100%" },
-  markerDot: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 2,
-    borderColor: "white",
-    elevation: 5,
-    justifyContent: 'center',
-    alignItems: 'center'
-  },
-  innerCriticalDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "white",
-  },
   myLocationFab: {
     position: "absolute",
     bottom: 20,
@@ -418,3 +473,6 @@ const styles = StyleSheet.create({
   navItem: { flex: 1, alignItems: "center", justifyContent: "center" },
   navText: { fontSize: 10, marginTop: 4, color: "#6B7280", fontWeight: "700" },
 });
+
+// Explicit Default Export for Expo Router
+export default IncidentMap;
