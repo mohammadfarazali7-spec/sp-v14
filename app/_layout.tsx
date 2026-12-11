@@ -33,16 +33,15 @@ TaskManager.defineTask(
     if (data) {
       const { locations } = data;
       const location = locations && locations[0];
-      let userId = auth.currentUser?.uid;
+
+      // Headless background task mein auth.currentUser null hota hai, isliye AsyncStorage pehle check hoga
+      let userId = await AsyncStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
+      if (!userId) {
+        userId = auth.currentUser?.uid || null;
+      }
+
       let userName =
         auth.currentUser?.displayName || auth.currentUser?.email || "Mo Faraz";
-
-      if (!userId) {
-        const storedUid = await AsyncStorage.getItem(
-          STORAGE_KEYS.CURRENT_USER_ID,
-        );
-        if (storedUid) userId = storedUid;
-      }
 
       if (userId && location) {
         const userLocRef = ref(realTimeDb, `liveLocations/${userId}`);
